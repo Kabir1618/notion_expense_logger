@@ -15,7 +15,7 @@ flowchart LR
 ```
 
 - The Wallet automation passes the merchant, amount and card name to the shortcut.
-- Payment details go only to Notion.
+- Payment details go only to Notion and to the run log in iCloud Drive.
 - The account is the first row in Accounts whose name appears in the Wallet card name. For example, an account named `Revolut` matches the card `Revolut Mastercard`. An unmatched card leaves the account empty for you to fill in.
 - After logging, the shortcut asks for a note. The row already exists, so you can ignore the prompt.
 
