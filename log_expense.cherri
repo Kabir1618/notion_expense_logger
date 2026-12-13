@@ -1,0 +1,192 @@
+// Log Expense: logs a payment to the Notion "Finance Tracker" Transactions database.
+// Run by the Wallet "Transaction" automation (Shortcut Input = the transaction), or by hand (asks for amount and merchant).
+// Compile: cherri log_expense.cherri   (signs on macOS; the three questions are asked on import)
+// Every run appends to Shortcuts/expense-log.txt. A "start" line with no "logged" or "FAILED" line after it means
+// the run died (offline, model unavailable); re-enter that payment by hand from the start line.
+
+#define name Log Expense to Notion
+#define color green
+
+#question notionKey "Notion integration secret (starts with ntn_)" ""
+#question txDb "Transactions database ID (32 characters)" ""
+#question accDb "Accounts database ID (32 characters)" ""
+
+#include 'actions/web'
+#include 'actions/intelligence'
+#include 'actions/documents'
+#include 'actions/text'
+#include 'actions/calendar'
+
+const key = text(notionKey)
+const txIdRaw = text(txDb)
+const accIdRaw = text(accDb)
+
+// Pasted values often carry spaces or newlines.
+@keyClean = replaceText('\s+', "", key, true, true)
+@txId = replaceText('\s+', "", txIdRaw, true, true)
+@accId = replaceText('\s+', "", accIdRaw, true, true)
+
+// Literal braces: Cherri reads { } in text as variable references.
+@lb = '{'
+@rb = '}'
+
+// 1. Payment details: from Apple Pay, or asked for on a manual run.
+@input = ShortcutInput
+@card = "Manual"
+@merchant = ""
+@amountRaw = ""
+if @input {
+    @merchant = "{@input['Merchant']}"
+    @amountRaw = "{@input['Amount']}"
+    @card = "{@input['Card or Pass']}"
+} else {
+    @amountRaw = prompt("Amount", "Number")
+    @merchant = prompt("Merchant")
+}
+
+@logStart = "{CurrentDate} | start | {@card} | {@merchant} | {@amountRaw}"
+appendToFile("expense-log.txt", @logStart)
+
+// Wallet sends money text like "48.11 €" or "€48,11"; Notion needs a bare number.
+// Keep digits and separators, drop thousands separators (a , or . followed by exactly 3 digits), use . for decimals.
+@amountDigits = replaceText('[^0-9,.]', "", @amountRaw, true, true)
+@amountPlain = replaceText('[.,](?=[0-9]{3}([.,]|$))', "", @amountDigits, true, true)
+@amountDot = replaceText(",", ".", @amountPlain)
+@amount = replaceText('^0+(?=[0-9])', "", @amountDot, true, true)
+@amountOk = matchText('^[0-9]+([.][0-9]+)?$', @amount)
+if !@amountOk {
+    @logBadAmount = "{CurrentDate} | FAILED | amount not understood: {@amountRaw}"
+    appendToFile("expense-log.txt", @logBadAmount)
+    showNotification("Amount not understood: {@amountRaw}. Log it by hand.", "Payment not logged")
+    stop()
+}
+
+// JSON-escape free text: control characters to spaces, then \ and ".
+@merchantFlat = replaceText('[\x00-\x1f]+', " ", @merchant, true, true)
+@merchantSlash = replaceText("\\", "\\\\", @merchantFlat)
+@merchantSafe = replaceText("\"", "\\\"", @merchantSlash)
+@cardFlat = replaceText('[\x00-\x1f]+', " ", @card, true, true)
+@cardSlash = replaceText("\\", "\\\\", @cardFlat)
+@cardSafe = replaceText("\"", "\\\"", @cardSlash)
+
+// 2. Category from the on-device model, accepted only if it is one of the Expense categories.
+@modelAnswer = askDeviceModel("Categorise this card payment. Merchant: {@merchant}. Amount: {@amount}. Card: {@card}. Time: {CurrentDate}. Reply with exactly one of: Rent, Bills, Groceries, Dining Out, Office Food, Transport, Travel, Health, Family, Soul Money, Shopping, Growth. Hints: supermarkets are Groceries; restaurants, cafes, bars and food delivery are Dining Out; canteens near work are Office Food; fuel, trains, buses, taxis and parking are Transport; flights and hotels are Travel; pharmacies and doctors are Health. Reply with the category name only.", false, "Text")
+@categoryLetters = replaceText('[^A-Za-z ]', "", @modelAnswer, true, true)
+@category = trimWhitespace(@categoryLetters)
+@allowed = "|Rent|Bills|Groceries|Dining Out|Office Food|Transport|Travel|Health|Family|Soul Money|Shopping|Growth|"
+@needle = "|{@category}|"
+@categoryJson = "{@lb}\"select\":null{@rb}"
+if @allowed contains @needle {
+    @categoryJson = "{@lb}\"select\":{@lb}\"name\":\"{@category}\"{@rb}{@rb}"
+}
+if !@allowed contains @needle {
+    @logCat = "{CurrentDate} | WARNING | category not recognised: {@modelAnswer}"
+    appendToFile("expense-log.txt", @logCat)
+}
+
+@date = formatDate(CurrentDate, "Custom", "yyyy-MM-dd")
+
+// 3. Account: the first Accounts row whose name appears in the Wallet card name.
+//    Manual runs ask. An unmatched Apple Pay run leaves From empty (no prompt), to fix in the weekly review.
+@emptyBody = "{@lb}{@rb}"
+@accResp = fileRequest("https://api.notion.com/v1/databases/{@accId}/query", "POST", @emptyBody, {
+    "Authorization": "Bearer {@keyClean}",
+    "Notion-Version": "2022-06-28",
+    "Content-Type": "application/json"
+})
+@accData = getDictionary(@accResp)
+@rows = getValue(@accData, "results")
+if !@rows {
+    @logAccFail = "{CurrentDate} | WARNING | Accounts query returned nothing: {@accResp}"
+    appendToFile("expense-log.txt", @logAccFail)
+}
+@accountId = ""
+@namesText = ""
+for row in @rows {
+    @rowText = "{row}"
+    @rowDict = getDictionary(@rowText)
+    @titleList = getValue(@rowDict, "properties.Account.title")
+    @titleFirst = getFirstItem(@titleList)
+    @titleDict = getDictionary(@titleFirst)
+    @nameValue = getValue(@titleDict, "plain_text")
+    @name = "{@nameValue}"
+    @idValue = getValue(@rowDict, "id")
+    @id = "{@idValue}"
+    if @name {
+        @namesText = "{@namesText}{@name}\n"
+        if !@accountId {
+            if @card contains @name {
+                @accountId = "{@id}"
+            }
+        }
+    }
+}
+if !@accountId {
+    if @card == "Manual" {
+        @nameList = splitText(@namesText, "\n")
+        @chosen = chooseFromList(@nameList, "Paid from?")
+        @chosenName = "{@chosen}"
+        for row in @rows {
+            @pickText = "{row}"
+            @pickDict = getDictionary(@pickText)
+            @pickTitleList = getValue(@pickDict, "properties.Account.title")
+            @pickTitleFirst = getFirstItem(@pickTitleList)
+            @pickTitleDict = getDictionary(@pickTitleFirst)
+            @pickNameValue = getValue(@pickTitleDict, "plain_text")
+            @pickName = "{@pickNameValue}"
+            if @pickName {
+                if @pickName == @chosenName {
+                    @pickIdValue = getValue(@pickDict, "id")
+                    @accountId = "{@pickIdValue}"
+                }
+            }
+        }
+    }
+}
+@fromJson = "{@lb}\"relation\":[]{@rb}"
+if @accountId {
+    @fromJson = "{@lb}\"relation\":[{@lb}\"id\":\"{@accountId}\"{@rb}]{@rb}"
+}
+
+// 4. Create the row.
+@body = "{@lb}\"parent\":{@lb}\"database_id\":\"{@txId}\"{@rb},\"properties\":{@lb}\"Description\":{@lb}\"title\":[{@lb}\"text\":{@lb}\"content\":\"{@merchantSafe}\"{@rb}{@rb}]{@rb},\"Amount\":{@lb}\"number\":{@amount}{@rb},\"Date\":{@lb}\"date\":{@lb}\"start\":\"{@date}\"{@rb}{@rb},\"Type\":{@lb}\"select\":{@lb}\"name\":\"Expense\"{@rb}{@rb},\"Category\":{@categoryJson},\"From\":{@fromJson},\"Logged\":{@lb}\"select\":{@lb}\"name\":\"Auto\"{@rb}{@rb},\"Card\":{@lb}\"rich_text\":[{@lb}\"text\":{@lb}\"content\":\"{@cardSafe}\"{@rb}{@rb}]{@rb}{@rb}{@rb}"
+@resp = fileRequest("https://api.notion.com/v1/pages", "POST", @body, {
+    "Authorization": "Bearer {@keyClean}",
+    "Notion-Version": "2022-06-28",
+    "Content-Type": "application/json"
+})
+@respData = getDictionary(@resp)
+@pageIdValue = getValue(@respData, "id")
+@pageId = "{@pageIdValue}"
+
+if !@pageId {
+    @logFail = "{CurrentDate} | FAILED | {@body} | {@resp}"
+    appendToFile("expense-log.txt", @logFail)
+    showNotification("Notion said no. Details in expense-log.txt.", "Payment not logged")
+    stop()
+}
+
+@logOk = "{CurrentDate} | logged | {@pageId}"
+appendToFile("expense-log.txt", @logOk)
+showNotification("€{@amount} at {@merchant}: {@category}", "Logged")
+
+// 5. Optional note. The row already exists, so ignoring this prompt loses nothing.
+@note = prompt("Note (optional)")
+if @note {
+    @noteFlat = replaceText('[\x00-\x1f]+', " ", @note, true, true)
+    @noteSlash = replaceText("\\", "\\\\", @noteFlat)
+    @noteSafe = replaceText("\"", "\\\"", @noteSlash)
+    @noteBody = "{@lb}\"properties\":{@lb}\"Note\":{@lb}\"rich_text\":[{@lb}\"text\":{@lb}\"content\":\"{@noteSafe}\"{@rb}{@rb}]{@rb}{@rb}{@rb}"
+    @noteResp = fileRequest("https://api.notion.com/v1/pages/{@pageId}", "PATCH", @noteBody, {
+        "Authorization": "Bearer {@keyClean}",
+        "Notion-Version": "2022-06-28",
+        "Content-Type": "application/json"
+    })
+    @noteData = getDictionary(@noteResp)
+    @noteObject = getValue(@noteData, "object")
+    @noteObjectText = "{@noteObject}"
+    if @noteObjectText == "error" {
+        @logNoteFail = "{CurrentDate} | NOTE FAILED | {@pageId} | {@noteResp}"
+        appendToFile("expense-log.txt", @logNoteFail)
+    }
+}
