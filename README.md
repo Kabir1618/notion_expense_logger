@@ -26,12 +26,12 @@ flowchart LR
 
 ## Set up
 
-1. Duplicate the Notion template: `[Confirm: template link]`. Follow the Set up list on that page to name your accounts and opening balances.
+1. Duplicate the [Notion template](https://useful-dingo-ff9.notion.site/Finance-Tracker-4357b43900aa812da967e6182237dae9). Follow the Set up list on that page to name your accounts and opening balances.
 2. Create an internal integration at notion.so/profile/integrations and copy its secret. On the duplicated page, open ••• → Connections and add the integration.
 3. Copy the ID of the Transactions and Accounts databases. Open each one as a full page; the ID is the 32 characters in the link before `?v=`.
-4. Install the shortcut: `[Confirm: install link]`. It asks three questions: the secret and the two IDs.
+4. Install the shortcut from [this iCloud link](https://www.icloud.com/shortcuts/e66a91c52740415e914f9ffb366aa900). Open it in Shortcuts and fill the first three Text actions, in order: the secret, the Transactions ID and the Accounts ID.
 5. Run the shortcut once by hand, enter a test payment, and allow every permission it asks for. Check that the row appears in Notion, then delete it.
-6. In Shortcuts, open Automation → New Automation → Transaction. Pick your cards, choose Run Immediately, and add Run Shortcut → Log Expense to Notion, with Shortcut Input as the input.
+6. In Shortcuts, open Automation → New Automation → Transaction. Pick your cards, choose Run Immediately, and add Run Shortcut → the shortcut you imported, with Shortcut Input as the input.
 
 ## Checking it worked
 
@@ -49,7 +49,7 @@ Each run appends lines to `expense-log.txt` in iCloud Drive → Shortcuts.
 
 - Only Apple Pay payments trigger it. Log transfers, income and loans in Notion with the database templates.
 - Amounts are logged as positive numbers in one currency; refunds go in by hand as Income.
-- The category list in the shortcut matches the template's Expense categories. If you rename categories in Notion, change the list in `log_expense.cherri` too.
+- The category list in the shortcut matches the template's Expense categories. If you rename categories in Notion, change the list in the shortcut's model prompt and allow-list (or in `log_expense.cherri` before building).
 - Once imported, your copy of the shortcut holds your Notion secret. Don't share that copy.
 
 ## Build from source
@@ -62,4 +62,4 @@ brew install electrikmilk/cherri/cherri
 cherri log_expense.cherri
 ```
 
-On macOS, `cherri` signs the output with your Apple ID, which must be signed into iCloud.
+On macOS, `cherri` signs the output with your Apple ID, which must be signed into iCloud. A build from source asks for the secret and the two IDs when you import it.
